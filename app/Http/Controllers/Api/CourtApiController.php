@@ -8,15 +8,15 @@ use Illuminate\Http\Request;
 
 class CourtApiController extends Controller
 {
-    private function rules(): array
-    {
-        return [
-            'name' => 'required|string|max:255',
-            'description' => 'nullable|string',
-            'status' => 'required|in:active,maintenance',
-        ];
+   private function rules(): array
+{
+    return [
+        'name' => 'required|string|max:255',
+        'description' => 'nullable|string',
+        'image_url' => 'nullable|string|max:255',
+        'status' => 'required|in:active,maintenance',
+    ];
 }
-
     public function index()
 {
     return response()->json(
@@ -49,4 +49,5 @@ class CourtApiController extends Controller
         $court->delete();
         return response()->noContent();
     }
+    
 }
