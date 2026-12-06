@@ -35,4 +35,17 @@ return [
         ],
     ],
 
+    // Thanh toán QR qua SePay (https://my.sepay.vn)
+    'sepay' => [
+        'account' => env('SEPAY_ACCOUNT'),        // số tài khoản nhận tiền
+        'bank' => env('SEPAY_BANK', 'MBBank'),    // tên ngân hàng theo SePay
+        'account_name' => env('SEPAY_ACCOUNT_NAME'),
+        'api_key' => env('SEPAY_API_KEY'),        // API Key cấu hình ở WebHooks
+
+        // CHỈ DÙNG KHI DEV: các email này được tính giá cố định mỗi ô 30 phút
+        // (để chuyển khoản thật với số tiền nhỏ). Để trống trên production.
+        'test_emails' => array_filter(array_map('trim', explode(',', (string) env('SEPAY_TEST_EMAILS', '')))),
+        'test_slot_price' => (int) env('SEPAY_TEST_SLOT_PRICE', 2000),
+    ],
+
 ];
