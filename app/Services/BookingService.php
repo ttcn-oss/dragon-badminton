@@ -95,20 +95,26 @@ class BookingService
     }
 
     /** Hủy các đơn chờ thanh toán đã hết hạn giữ chỗ, trả lại ô giờ. */
-    public function expireHolds(): int
-    {
-        $ids = DB::table('bookings')
-            ->where('status', 'pending')
-            ->whereNotNull('hold_expires_at')
-            ->where('hold_expires_at', '<', now())
-            ->pluck('id');
+   public function expireHolds(): int
+{
+    $query = DB::table('bookings')
+        ->where('status', 'pending')
+        ->whereNotNull('hold_expires_at')
+        ->where('hold_expires_at', '<', now());
 
-        foreach ($ids as $id) {
-            $this->cancel($id, 'Hết thời gian giữ chỗ');
-        }
-
-        return $ids->count();
+    // Không tự động hủy đơn thuộc lịch cố định nếu bảng bookings có cột series_id
+    if (\Illuminate\Support\Facades\Schema::hasColumn('bookings', 'series_id')) {
+        $query->whereNull('series_id');
     }
+
+    $ids = $query->pluck('id');
+
+    foreach ($ids as $id) {
+        $this->cancel($id, 'Hết thời gian giữ chỗ');
+    }
+
+    return $ids->count();
+}
 
     public function cancel(int $bookingId, string $reason): void
     {

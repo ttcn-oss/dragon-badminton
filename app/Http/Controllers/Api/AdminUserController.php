@@ -24,11 +24,11 @@ class AdminUserController extends Controller
         $query = User::query()->orderBy('id');
 
         if ($request->filled('role')) {
-            $query->where('role', $request->string('role'));
+            $query->where('role', (string) $request->string('role'));
         }
 
         if ($request->filled('q')) {
-            $keyword = '%' . trim($request->string('q')) . '%';
+            $keyword = '%' . trim((string) $request->string('q')) . '%';
             $query->where(function ($sub) use ($keyword) {
                 $sub->where('name', 'like', $keyword)
                     ->orWhere('email', 'like', $keyword);

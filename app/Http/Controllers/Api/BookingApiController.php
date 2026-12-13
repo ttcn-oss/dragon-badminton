@@ -14,6 +14,27 @@ class BookingApiController extends Controller
 {
     public function __construct(private BookingService $svc) {}
 
+    private function parseMinutes(string $hhmm, int $fallback): int
+    {
+        if (preg_match('/^(\d{1,2}):(\d{2})$/', trim($hhmm), $m)) {
+            return ((int) $m[1]) * 60 + (int) $m[2];
+        }
+
+        return $fallback;
+    }
+
+    private function normalizeVnPhone(string $raw): string
+    {
+        $digits = preg_replace('/[\s.\-]/', '', trim($raw));
+        if (str_starts_with($digits, '+84')) {
+            $digits = '0'.substr($digits, 3);
+        } elseif (str_starts_with($digits, '84') && strlen($digits) === 11) {
+            $digits = '0'.substr($digits, 2);
+        }
+
+        return $digits;
+    }
+
     /** Lịch 1 ngày: ô đã có người giữ/đặt + giá từng khung 30 phút. */
     public function availability(Request $request)
     {
@@ -28,11 +49,13 @@ class BookingApiController extends Controller
             ->get(['court_id', 'slot_start'])
             ->map(fn ($s) => $s->court_id.'_'.Carbon::parse($s->slot_start)->format('H:i'));
 
-        $open = (int) substr($this->svc->setting('open_time', '06:00'), 0, 2);
-        $close = (int) substr($this->svc->setting('close_time', '22:00'), 0, 2);
+        $openMin = $this->parseMinutes((string) $this->svc->setting('open_time', '06:00'), 6 * 60);
+        $closeMin = $this->parseMinutes((string) $this->svc->setting('close_time', '22:00'), 22 * 60);
         $prices = [];
-        for ($t = $day->copy()->setTime($open, 0); $t->hour < $close; $t->addMinutes(30)) {
-            $prices[$t->format('H:i')] = $this->svc->slotPriceFor($user, $t);
+
+        for ($mins = $openMin; $mins + 30 <= $closeMin; $mins += 30) {
+            $slotTime = $day->copy()->startOfDay()->addMinutes($mins);
+            $prices[$slotTime->format('H:i')] = $this->svc->slotPriceFor($user, $slotTime);
         }
 
         return response()->json([
@@ -48,7 +71,7 @@ class BookingApiController extends Controller
         $cid = $this->svc->profileId($request->user());
 
         $list = DB::table('bookings')->where('customer_id', $cid)
-            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')))
+            ->when($request->filled('status'), fn ($q) => $q->where('status', (string) $request->string('status')))
             ->orderByDesc('id')->limit(100)->get();
 
         return response()->json($list->map(fn ($b) => $this->svc->present($b))->values(), 200, [], JSON_UNESCAPED_UNICODE);
@@ -78,7 +101,6 @@ class BookingApiController extends Controller
 
         $activeCourts = DB::table('courts')->where('status', 'active')->pluck('id')->all();
         $rows = [];
-        $total = 0;
         foreach ($data['slots'] as $item) {
             if (! in_array($item['court_id'], $activeCourts)) {
                 return $this->fail('Sân đang bảo trì, vui lòng chọn sân khác.');
@@ -92,7 +114,11 @@ class BookingApiController extends Controller
                 return $this->fail('Chưa có bảng giá cho khung '.$start->format('H:i').'.');
             }
             $key = $item['court_id'].'_'.$start->format('Y-m-d H:i:s');
-            $rows[$key] = ['court_id' => $item['court_id'], 'slot_start' => $start->format('Y-m-d H:i:s'), 'price' => $price];
+            $rows[$key] = [
+                'court_id' => $item['court_id'],
+                'slot_start' => $start->format('Y-m-d H:i:s'),
+                'price' => $price,
+            ];
         }
         $total = array_sum(array_column($rows, 'price'));
 
@@ -111,7 +137,10 @@ class BookingApiController extends Controller
                 ]);
                 foreach ($rows as $r) {
                     DB::table('booking_slots')->insert($r + [
-                        'booking_id' => $id, 'active_flag' => 1, 'created_at' => now(), 'updated_at' => now(),
+                        'booking_id' => $id,
+                        'active_flag' => 1,
+                        'created_at' => now(),
+                        'updated_at' => now(),
                     ]);
                 }
 
@@ -124,7 +153,9 @@ class BookingApiController extends Controller
 
         return response()->json(
             $this->svc->present(DB::table('bookings')->find($bookingId)),
-            201, [], JSON_UNESCAPED_UNICODE
+            201,
+            [],
+            JSON_UNESCAPED_UNICODE
         );
     }
 
@@ -137,14 +168,31 @@ class BookingApiController extends Controller
             'Bạn không có quyền đặt sân cho khách.'
         );
 
+        if ($request->has('customer_phone') && $request->input('customer_phone') !== null && $request->input('customer_phone') !== '') {
+            $request->merge([
+                'customer_phone' => $this->normalizeVnPhone((string) $request->input('customer_phone')),
+            ]);
+        }
+
         $data = $request->validate([
             'date' => 'required|date_format:Y-m-d|after_or_equal:today',
-            'customer_name' => 'nullable|string|max:120',
-            'customer_phone' => 'nullable|string|max:30',
+            'customer_name' => 'required|string|min:2|max:120',
+            'customer_phone' => [
+                'required',
+                'string',
+                'regex:/^0(3|5|7|8|9)\d{8}$/',
+                'not_regex:/^0\d(\d)\1{7}$/',
+            ],
             'paid' => 'nullable|boolean',
             'slots' => 'required|array|min:1|max:32',
             'slots.*.court_id' => 'required|integer|exists:courts,id',
             'slots.*.slot' => ['required', 'string', 'regex:/^\d{2}:[03]0(-\d{2}:[03]0)?$/'],
+        ], [
+            'customer_name.required' => 'Vui lòng nhập họ tên khách hàng.',
+            'customer_name.min' => 'Tên khách hàng phải có ít nhất 2 ký tự.',
+            'customer_phone.required' => 'Vui lòng nhập số điện thoại khách hàng.',
+            'customer_phone.regex' => 'Số điện thoại không hợp lệ (phải đủ 10 số, đầu 03, 05, 07, 08 hoặc 09).',
+            'customer_phone.not_regex' => 'Số điện thoại không hợp lệ.',
         ]);
 
         $this->svc->expireHolds();
@@ -177,21 +225,23 @@ class BookingApiController extends Controller
         try {
             $bookingId = DB::transaction(function () use ($request, $data, $rows, $total, $isPaid) {
                 $customerId = null;
+                $phone = trim($data['customer_phone']);
+                $name = trim($data['customer_name']);
+
                 if (Schema::hasTable('customer_profiles')) {
-                    $phone = trim((string) ($data['customer_phone'] ?? ''));
-                    $name = trim((string) ($data['customer_name'] ?? '')) ?: 'Khách tại quầy';
-
-                    $existingProfile = $phone !== ''
-                        ? DB::table('customer_profiles')->where('phone', $phone)->first()
-                        : null;
-
+                    $existingProfile = DB::table('customer_profiles')->where('phone', $phone)->first();
                     if ($existingProfile) {
                         $customerId = $existingProfile->id;
+                        if ($existingProfile->full_name !== $name) {
+                            DB::table('customer_profiles')
+                                ->where('id', $existingProfile->id)
+                                ->update(['full_name' => $name, 'updated_at' => now()]);
+                        }
                     } else {
                         $customerId = DB::table('customer_profiles')->insertGetId([
                             'user_id' => null,
                             'full_name' => $name,
-                            'phone' => $phone !== '' ? $phone : ('W'.now()->format('ymdHis').random_int(10, 99)),
+                            'phone' => $phone,
                             'no_show_count' => 0,
                             'created_at' => now(),
                             'updated_at' => now(),
@@ -212,10 +262,10 @@ class BookingApiController extends Controller
                 ];
 
                 if (Schema::hasColumn('bookings', 'customer_name')) {
-                    $payload['customer_name'] = trim((string) ($data['customer_name'] ?? '')) ?: null;
+                    $payload['customer_name'] = $name;
                 }
                 if (Schema::hasColumn('bookings', 'customer_phone')) {
-                    $payload['customer_phone'] = trim((string) ($data['customer_phone'] ?? '')) ?: null;
+                    $payload['customer_phone'] = $phone;
                 }
                 if (Schema::hasColumn('bookings', 'paid_at') && $isPaid) {
                     $payload['paid_at'] = now();
@@ -236,6 +286,7 @@ class BookingApiController extends Controller
             });
         } catch (QueryException $e) {
             $detail = config('app.debug') ? ' ('.$e->getMessage().')' : '';
+
             return $this->fail('Có khung giờ vừa được người khác đặt hoặc dữ liệu không hợp lệ.'.$detail, 409);
         }
 
@@ -288,7 +339,7 @@ class BookingApiController extends Controller
         $this->svc->expireHolds();
 
         $list = DB::table('bookings')
-            ->when($request->filled('status'), fn ($q) => $q->where('status', $request->string('status')))
+            ->when($request->filled('status'), fn ($q) => $q->where('status', (string) $request->string('status')))
             ->orderByDesc('id')->limit(200)->get();
 
         return response()->json($list->map(fn ($b) => $this->svc->present($b))->values(), 200, [], JSON_UNESCAPED_UNICODE);

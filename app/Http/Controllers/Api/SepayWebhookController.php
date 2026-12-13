@@ -3,6 +3,8 @@
 namespace App\Http\Controllers\Api;
 
 use App\Http\Controllers\Controller;
+use App\Services\BookingService;
+use Carbon\Carbon;
 use Illuminate\Database\QueryException;
 use Illuminate\Http\Request;
 use Illuminate\Support\Facades\DB;
@@ -15,6 +17,8 @@ use Illuminate\Support\Facades\Log;
  */
 class SepayWebhookController extends Controller
 {
+    public function __construct(private BookingService $svc) {}
+
     public function __invoke(Request $request)
     {
         $apiKey = (string) config('services.sepay.api_key');
@@ -40,17 +44,19 @@ class SepayWebhookController extends Controller
             return response()->json(['success' => true, 'message' => 'duplicate']);
         }
 
+        $this->svc->expireHolds();
+
         $code = $this->extractCode($data['code'] ?? null, $data['content'] ?? '');
-        $amount = (int) $data['transferAmount'];
+        $amount = (int) round((float) $data['transferAmount']);
         $bookingId = null;
         $result = 'ignored';
 
         try {
             DB::transaction(function () use ($data, $request, $code, $amount, &$bookingId, &$result) {
-                if ($data['transferType'] === 'in' && $code) {
+                if (strtolower((string) $data['transferType']) === 'in' && $code) {
                     $booking = DB::table('bookings')->where('code', $code)->lockForUpdate()->first();
-                    $result = $booking ? $this->applyPayment($booking, $amount, $data) : 'no_booking';
                     $bookingId = $booking->id ?? null;
+                    $result = $booking ? $this->applyPayment($booking, $amount, $data) : 'no_booking';
                 }
 
                 DB::table('sepay_transactions')->insert([
@@ -87,7 +93,7 @@ class SepayWebhookController extends Controller
     private function extractCode(?string $code, string $content): ?string
     {
         foreach ([$code, $content] as $text) {
-            if ($text && preg_match('/DB-?(\d{6}[A-Z0-9]{5})/i', $text, $m)) {
+            if ($text && preg_match('/\bDB[-_]?([A-Z0-9]{8,20})\b/i', $text, $m)) {
                 return 'DB'.strtoupper($m[1]);
             }
         }
@@ -97,14 +103,29 @@ class SepayWebhookController extends Controller
 
     private function applyPayment(object $booking, int $amount, array $data): string
     {
-        if ($booking->status === 'confirmed') {
+        $isExpiredHold = $booking->status === 'pending'
+            && ! empty($booking->hold_expires_at)
+            && Carbon::parse($booking->hold_expires_at)->lte(now());
+
+        if ($isExpiredHold) {
+            $this->svc->cancel((int) $booking->id, 'Hết thời gian giữ chỗ');
+            $booking = DB::table('bookings')->where('id', $booking->id)->first();
+        }
+
+        if (in_array($booking->status, ['confirmed', 'checked_in'], true)) {
             $status = 'extra';          // đơn đã trả rồi mà vẫn chuyển thêm
-        } elseif ($amount < $booking->total_amount) {
-            $status = 'underpaid';
-        } elseif ($booking->status === 'pending') {
-            $status = 'paid';
-        } else {
+        } elseif ($booking->status !== 'pending') {
             $status = 'late';           // đơn đã hủy (hết giờ giữ chỗ) → cần hoàn tiền
+        } elseif ($amount < (int) $booking->total_amount) {
+            $status = 'underpaid';
+        } else {
+            $status = 'paid';
+        }
+
+        $extraNote = '';
+        if ($status === 'paid' && $amount > (int) $booking->total_amount) {
+            $diff = $amount - (int) $booking->total_amount;
+            $extraNote = ', dư '.number_format($diff).'đ';
         }
 
         DB::table('payments')->insert([
@@ -113,7 +134,7 @@ class SepayWebhookController extends Controller
             'method' => 'qr',
             'status' => $status === 'paid' ? 'paid' : 'review',
             'confirmed_at' => now(),
-            'note' => "SePay #{$data['id']} ".($data['referenceCode'] ?? '')." ({$status})",
+            'note' => "SePay #{$data['id']} ".($data['referenceCode'] ?? '')." ({$status}{$extraNote})",
             'created_at' => now(),
             'updated_at' => now(),
         ]);
