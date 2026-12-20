@@ -28,10 +28,11 @@ class CourtTest extends TestCase
         $this->actingAs($admin)->get('/admin/courts')->assertOk();
 
         $this->actingAs($admin)
-            ->post('/admin/courts', ['name' => 'San 1', 'status' => 'active', 'price_per_hour' => 80000])
+            ->post('/admin/courts', ['name' => 'San 1', 'status' => 'active'])
             ->assertRedirect('/admin/courts');
 
-        $this->assertDatabaseHas('courts', ['name' => 'San 1', 'price_per_hour' => 80000]);
+        // Bảng courts không có cột price_per_hour (giá nằm ở pricing_rules)
+        $this->assertDatabaseHas('courts', ['name' => 'San 1', 'status' => 'active']);
     }
 
     public function test_normal_user_cannot_open_admin_pages(): void
@@ -49,7 +50,7 @@ class CourtTest extends TestCase
 
     public function test_home_page_lists_active_courts(): void
     {
-        Court::create(['name' => 'San Test', 'status' => 'active', 'price_per_hour' => 90000]);
+        Court::create(['name' => 'San Test', 'status' => 'active']);
 
         $this->get('/')->assertOk()->assertSee('San Test');
     }

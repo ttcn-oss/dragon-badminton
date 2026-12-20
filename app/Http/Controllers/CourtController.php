@@ -25,7 +25,10 @@ class CourtController extends Controller
 
     public function store(Request $request)
     {
-        Court::create($request->validate($this->rules()));
+        $data = $request->validate($this->rules());
+        unset($data['price_per_hour']);
+
+        Court::create($data);
 
         return redirect()->route('admin.courts.index')->with('ok', 'Đã thêm sân');
     }
@@ -37,7 +40,10 @@ class CourtController extends Controller
 
     public function update(Request $request, Court $court)
     {
-        $court->update($request->validate($this->rules($court)));
+        $data = $request->validate($this->rules($court));
+        unset($data['price_per_hour']);
+
+        $court->update($data);
 
         return redirect()->route('admin.courts.index')->with('ok', 'Đã cập nhật sân');
     }
@@ -55,7 +61,7 @@ class CourtController extends Controller
             'name' => ['required', 'max:100', Rule::unique('courts', 'name')->ignore($court)],
             'description' => ['nullable', 'max:500'],
             'status' => ['required', 'in:active,maintenance'],
-            'price_per_hour' => ['required', 'integer', 'min:0'],
+            'price_per_hour' => ['nullable', 'integer', 'min:0'],
         ];
     }
 }

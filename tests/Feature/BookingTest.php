@@ -5,7 +5,9 @@ namespace Tests\Feature;
 use App\Models\Booking;
 use App\Models\Court;
 use App\Models\User;
+use App\Services\BookingService;
 use Illuminate\Foundation\Testing\RefreshDatabase;
+use Illuminate\Support\Facades\DB;
 use Tests\TestCase;
 
 class BookingTest extends TestCase
@@ -24,7 +26,73 @@ class BookingTest extends TestCase
 
     private function makeCourt(): Court
     {
-        return Court::create(['name' => 'San 1', 'status' => 'active', 'price_per_hour' => 100000]);
+        $court = Court::create([
+            'name' => 'San 1',
+            'status' => 'active',
+        ]);
+
+        $rows = [];
+        for ($hour = 6; $hour < 22; $hour++) {
+            foreach ([0, 30] as $minute) {
+                $startTime = sprintf('%02d:%02d:00', $hour, $minute);
+                $endTime = $minute === 0
+                    ? sprintf('%02d:30:00', $hour)
+                    : sprintf('%02d:00:00', $hour + 1);
+
+                foreach (['weekday', 'weekend'] as $dayType) {
+                    $rows[] = [
+                        'day_type' => $dayType,
+                        'start_time' => $startTime,
+                        'end_time' => $endTime,
+                        'price_per_hour' => 100000,
+                        'created_at' => now(),
+                        'updated_at' => now(),
+                    ];
+                }
+            }
+        }
+
+        DB::table('pricing_rules')->insertOrIgnore($rows);
+
+        return $court;
+    }
+
+    private function seedBooking(User $user, Court $court, string $date, int $startHour, int $hours, string $status = 'pending'): Booking
+    {
+        $svc = app(BookingService::class);
+        $customerId = $svc->profileId($user);
+        $slotPrice = 50000; // 30 phút = 50k => 1 giờ = 100k
+        $totalAmount = $hours * 2 * $slotPrice;
+
+        $bookingId = DB::table('bookings')->insertGetId([
+            'code' => $svc->newCode(),
+            'customer_id' => $customerId,
+            'created_by' => $user->id,
+            'source' => 'online',
+            'status' => $status,
+            'total_amount' => $totalAmount,
+            'created_at' => now(),
+            'updated_at' => now(),
+        ]);
+
+        for ($i = 0; $i < $hours * 2; $i++) {
+            $slotStart = \Carbon\Carbon::parse($date)
+                ->setTime($startHour, 0)
+                ->addMinutes(30 * $i)
+                ->format('Y-m-d H:i:s');
+
+            DB::table('booking_slots')->insert([
+                'booking_id' => $bookingId,
+                'court_id' => $court->id,
+                'slot_start' => $slotStart,
+                'price' => $slotPrice,
+                'active_flag' => $status === 'cancelled' ? null : 1,
+                'created_at' => now(),
+                'updated_at' => now(),
+            ]);
+        }
+
+        return Booking::findOrFail($bookingId);
     }
 
     public function test_user_can_book_and_price_is_calculated(): void
@@ -34,13 +102,18 @@ class BookingTest extends TestCase
         $date = now()->addDay()->toDateString();
 
         $this->actingAs($user)
-            ->post("/courts/{$court->id}/book", ['booking_date' => $date, 'start_hour' => 8, 'hours' => 2])
+            ->post("/courts/{$court->id}/book", [
+                'booking_date' => $date,
+                'start_hour' => 8,
+                'hours' => 2,
+            ])
             ->assertRedirect('/my-bookings');
 
+        $customerId = app(BookingService::class)->profileId($user);
+
         $this->assertDatabaseHas('bookings', [
-            'court_id' => $court->id,
-            'user_id' => $user->id,
-            'total_price' => 200000,
+            'customer_id' => $customerId,
+            'total_amount' => 200000,
             'status' => 'pending',
         ]);
     }
@@ -52,14 +125,26 @@ class BookingTest extends TestCase
         $court = $this->makeCourt();
         $date = now()->addDay()->toDateString();
 
-        $this->actingAs($a)->post("/courts/{$court->id}/book", ['booking_date' => $date, 'start_hour' => 8, 'hours' => 2]);
+        $this->actingAs($a)->post("/courts/{$court->id}/book", [
+            'booking_date' => $date,
+            'start_hour' => 8,
+            'hours' => 2,
+        ])->assertRedirect('/my-bookings');
 
-        $this->actingAs($b)->post("/courts/{$court->id}/book", ['booking_date' => $date, 'start_hour' => 9, 'hours' => 1])
-            ->assertSessionHasErrors('start_hour');
+        $this->actingAs($b)->post("/courts/{$court->id}/book", [
+            'booking_date' => $date,
+            'start_hour' => 9,
+            'hours' => 1,
+        ])->assertSessionHasErrors('start_hour');
+
         $this->assertDatabaseCount('bookings', 1);
 
-        $this->actingAs($b)->post("/courts/{$court->id}/book", ['booking_date' => $date, 'start_hour' => 10, 'hours' => 1])
-            ->assertRedirect('/my-bookings');
+        $this->actingAs($b)->post("/courts/{$court->id}/book", [
+            'booking_date' => $date,
+            'start_hour' => 10,
+            'hours' => 1,
+        ])->assertRedirect('/my-bookings');
+
         $this->assertDatabaseCount('bookings', 2);
     }
 
@@ -70,7 +155,9 @@ class BookingTest extends TestCase
 
         $this->actingAs($user)
             ->post("/courts/{$court->id}/book", [
-                'booking_date' => now()->addDay()->toDateString(), 'start_hour' => 21, 'hours' => 2,
+                'booking_date' => now()->addDay()->toDateString(),
+                'start_hour' => 21,
+                'hours' => 2,
             ])->assertSessionHasErrors('hours');
     }
 
@@ -80,12 +167,7 @@ class BookingTest extends TestCase
         $b = $this->makeUser('b@test.com');
         $court = $this->makeCourt();
 
-        $booking = Booking::create([
-            'user_id' => $a->id, 'court_id' => $court->id,
-            'booking_date' => now()->addDay()->toDateString(),
-            'start_time' => '08:00:00', 'end_time' => '09:00:00',
-            'total_price' => 100000, 'status' => 'pending',
-        ]);
+        $booking = $this->seedBooking($a, $court, now()->addDay()->toDateString(), 8, 1, 'pending');
 
         $this->actingAs($b)->post("/my-bookings/{$booking->id}/cancel")->assertForbidden();
 
@@ -99,12 +181,7 @@ class BookingTest extends TestCase
         $user = $this->makeUser('a@test.com');
         $court = $this->makeCourt();
 
-        $booking = Booking::create([
-            'user_id' => $user->id, 'court_id' => $court->id,
-            'booking_date' => now()->addDay()->toDateString(),
-            'start_time' => '08:00:00', 'end_time' => '09:00:00',
-            'total_price' => 100000, 'status' => 'pending',
-        ]);
+        $booking = $this->seedBooking($user, $court, now()->addDay()->toDateString(), 8, 1, 'pending');
 
         $this->actingAs($admin)->post("/admin/bookings/{$booking->id}/confirm")
             ->assertRedirect('/admin/bookings');
