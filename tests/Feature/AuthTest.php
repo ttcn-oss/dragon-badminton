@@ -10,46 +10,110 @@ class AuthTest extends TestCase
 {
     use RefreshDatabase;
 
-    public function test_user_can_register_with_role_user(): void
+    /**
+     * Kiểm tra khách hàng có thể đăng ký tài khoản.
+     */
+    public function test_user_can_register(): void
     {
-        $this->post('/register', [
+        $response = $this->postJson('/api/register', [
             'name' => 'Nguyen Van A',
             'email' => 'a@test.com',
             'password' => 'secret123',
             'password_confirmation' => 'secret123',
-        ])->assertRedirect('/');
+        ]);
 
-        $this->assertDatabaseHas('users', ['email' => 'a@test.com', 'role' => 'user']);
-        $this->assertAuthenticated();
+        $response->assertCreated()
+            ->assertJsonStructure([
+                'token',
+                'user' => [
+                    'id',
+                    'name',
+                    'email',
+                    'role',
+                    'is_active',
+                ],
+            ])
+            ->assertJsonPath('user.role', 'customer');
+
+        $this->assertDatabaseHas('users', [
+            'email' => 'a@test.com',
+            'role' => 'customer',
+        ]);
     }
 
+    /**
+     * Kiểm tra đăng ký thất bại khi xác nhận mật khẩu không khớp.
+     */
     public function test_register_fails_when_password_not_confirmed(): void
     {
-        $this->post('/register', [
-            'name' => 'B',
+        $response = $this->postJson('/api/register', [
+            'name' => 'Nguyen Van B',
             'email' => 'b@test.com',
             'password' => 'secret123',
             'password_confirmation' => 'khac',
-        ])->assertSessionHasErrors('password');
+        ]);
 
-        $this->assertDatabaseMissing('users', ['email' => 'b@test.com']);
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors('password');
+
+        $this->assertDatabaseMissing('users', [
+            'email' => 'b@test.com',
+        ]);
     }
 
-    public function test_admin_login_goes_to_admin_dashboard(): void
+    /**
+     * Kiểm tra Admin có thể đăng nhập bằng API.
+     */
+    public function test_admin_can_login(): void
     {
-        User::create(['name' => 'Admin', 'email' => 'admin@test.com', 'password' => 'secret123', 'role' => 'admin']);
+        User::create([
+            'name' => 'Admin',
+            'email' => 'admin@test.com',
+            'password' => 'secret123',
+            'role' => 'admin',
+        ]);
 
-        $this->post('/login', ['email' => 'admin@test.com', 'password' => 'secret123'])
-            ->assertRedirect('/admin');
+        $response = $this->postJson('/api/login', [
+            'email' => 'admin@test.com',
+            'password' => 'secret123',
+        ]);
+
+        $response->assertOk()
+            ->assertJsonStructure([
+                'token',
+                'user' => [
+                    'id',
+                    'name',
+                    'email',
+                    'role',
+                    'is_active',
+                ],
+            ])
+            ->assertJsonPath('user.role', 'admin');
     }
 
+    /**
+     * Kiểm tra đăng nhập thất bại khi mật khẩu không chính xác.
+     */
     public function test_wrong_password_is_rejected(): void
     {
-        User::create(['name' => 'U', 'email' => 'u@test.com', 'password' => 'secret123', 'role' => 'user']);
+        User::create([
+            'name' => 'User',
+            'email' => 'u@test.com',
+            'password' => 'secret123',
+            'role' => 'customer',
+        ]);
 
-        $this->post('/login', ['email' => 'u@test.com', 'password' => 'sai'])
-            ->assertSessionHasErrors('email');
+        $response = $this->postJson('/api/login', [
+            'email' => 'u@test.com',
+            'password' => 'sai',
+        ]);
 
-        $this->assertGuest();
+        $response->assertUnprocessable()
+            ->assertJsonValidationErrors('email');
+
+        $this->assertDatabaseHas('users', [
+            'email' => 'u@test.com',
+        ]);
     }
 }
